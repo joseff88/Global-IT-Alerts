@@ -2,23 +2,34 @@ import os
 import json
 import urllib.request
 import urllib.parse
+from pathlib import Path
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 STATUS_URL = "https://www.cloudflarestatus.com/api/v2/incidents/unresolved.json"
+STATE_FILE = Path("alert_state.json")
 
 
-def get_incidents():
+def get_json(url):
     req = urllib.request.Request(
-        STATUS_URL,
+        url,
         headers={"User-Agent": "Global-IT-Alerts/1.0"}
     )
-
     with urllib.request.urlopen(req, timeout=20) as response:
-        data = json.load(response)
+        return json.load(response)
 
-    return data.get("incidents", [])
+
+def load_state():
+    if STATE_FILE.exists():
+        with STATE_FILE.open("r", encoding="utf-8") as f:
+            return set(json.load(f))
+    return set()
+
+
+def save_state(state):
+    with STATE_FILE.open("w", encoding="utf-8") as f:
+        json.dump(sorted(state), f)
 
 
 def send_telegram(message):
@@ -32,36 +43,47 @@ def send_telegram(message):
     req = urllib.request.Request(url, data=payload)
 
     with urllib.request.urlopen(req, timeout=20) as response:
-        return json.load(response)
+        result = json.load(response)
+
+    if not result.get("ok"):
+        raise RuntimeError("Telegram bildirimi basarisiz")
 
 
 def main():
-    incidents = get_incidents()
+    data = get_json(STATUS_URL)
+    incidents = data.get("incidents", [])
 
     print(f"Cloudflare: {len(incidents)} aktif olay bulundu.")
 
-    if not incidents:
-        print("Cloudflare: Aktif olay bulunamadi.")
-        return
+    state = load_state()
 
     for incident in incidents:
         if incident.get("impact") not in ("major", "critical"):
             continue
 
+        incident_id = incident.get("id")
+
+        if not incident_id or incident_id in state:
+            continue
+
         name = incident.get("name", "Bilinmeyen olay")
         status = incident.get("status", "unknown")
-        incident_id = incident.get("id", "")
+        link = incident.get("shortlink", "https://www.cloudflarestatus.com")
 
         message = (
             "🚨 KRITIK CLOUDFLARE UYARISI\n\n"
             f"Olay: {name}\n"
-            f"Durum: {status}\n"
-            f"Olay ID: {incident_id}\n\n"
-            "Kaynak: Cloudflare Status"
+            f"Durum: {status}\n\n"
+            f"Kaynak: {link}"
         )
 
         send_telegram(message)
+        state.add(incident_id)
+        save_state(state)
+
         print(f"Bildirim gonderildi: {name}")
+
+    print("Kontrol tamamlandi.")
 
 
 if __name__ == "__main__":
