@@ -81,10 +81,10 @@ def main():
         state.add(incident_id)
         save_state(state)
 
-            print(f"Bildirim gonderildi: {name}")
+         print(f"Bildirim gonderildi: {name}")
 
-        save_state(state)
-        print("Kontrol tamamlandi.")
+    save_state(state)
+    print("Kontrol tamamlandi.")
 
 
 if __name__ == "__main__":
