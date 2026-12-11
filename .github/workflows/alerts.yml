@@ -7,6 +7,11 @@ on:
 
 permissions:
   contents: read
+  actions: write
+
+concurrency:
+  group: global-it-alerts
+  cancel-in-progress: false
 
 jobs:
   check-alerts:
@@ -21,8 +26,23 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Restore alert history
+        uses: actions/cache/restore@v4
+        with:
+          path: alert_state.json
+          key: global-it-alerts-state-${{ github.run_id }}
+          restore-keys: |
+            global-it-alerts-state-
+
       - name: Check global incidents
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python global_it_alerts.py
+
+      - name: Save alert history
+        uses: actions/cache/save@v4
+        if: success()
+        with:
+          path: alert_state.json
+          key: global-it-alerts-state-${{ github.run_id }}
