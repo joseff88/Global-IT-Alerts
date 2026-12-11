@@ -62,6 +62,7 @@ def get_microsoft_incidents():
         root = ET.fromstring(response.read())
         
     print(f"Microsoft RSS kok etiketi: {root.tag}")
+        print(f"Microsoft RSS kanal basligi: {root.findtext('./channel/title', 'Bulunamadi')}")
 
     incidents = []
 
