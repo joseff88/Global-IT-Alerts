@@ -83,7 +83,8 @@ def main():
 
         print(f"Bildirim gonderildi: {name}")
 
-    print("Kontrol tamamlandi.")
+        save_state(state)
+        print("Kontrol tamamlandi.")
 
 
 if __name__ == "__main__":
