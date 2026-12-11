@@ -38,6 +38,8 @@ def send_telegram(message):
 def main():
     incidents = get_incidents()
 
+    print(f"Cloudflare: {len(incidents)} aktif olay bulundu.")
+
     if not incidents:
         print("Cloudflare: Aktif olay bulunamadi.")
         return
