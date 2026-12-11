@@ -81,7 +81,7 @@ def main():
         state.add(incident_id)
         save_state(state)
 
-        print(f"Bildirim gonderildi: {name}")
+            print(f"Bildirim gonderildi: {name}")
 
         save_state(state)
         print("Kontrol tamamlandi.")
