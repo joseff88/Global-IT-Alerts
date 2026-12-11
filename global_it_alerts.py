@@ -60,6 +60,7 @@ def get_microsoft_incidents():
 
     with urllib.request.urlopen(req, timeout=20) as response:
         root = ET.fromstring(response.read())
+            print(f"Microsoft RSS kok etiketi: {root.tag}")
 
     incidents = []
 
