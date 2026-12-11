@@ -116,3 +116,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+    try:
+        microsoft_incidents = get_microsoft_incidents()
+        print(f"Microsoft: {len(microsoft_incidents)} RSS duyurusu bulundu.")
+    except Exception as e:
+        print(f"Microsoft RSS hatasi: {e}")
+        raise
