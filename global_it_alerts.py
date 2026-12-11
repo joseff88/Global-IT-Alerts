@@ -3,6 +3,8 @@ import json
 import urllib.request
 import urllib.parse
 from pathlib import Path
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone, timedelta
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -48,6 +50,31 @@ def send_telegram(message):
     if not result.get("ok"):
         raise RuntimeError("Telegram bildirimi basarisiz")
 
+def get_microsoft_incidents():
+    url = "https://azurestatuscdn.azureedge.net/en-us/status/feed/"
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Global-IT-Alerts/1.0"}
+    )
+
+    with urllib.request.urlopen(req, timeout=20) as response:
+        root = ET.fromstring(response.read())
+
+    incidents = []
+
+    for item in root.findall(".//item"):
+        title = item.findtext("title", "Bilinmeyen olay")
+        link = item.findtext("link", "")
+        guid = item.findtext("guid", link or title)
+
+        incidents.append({
+            "id": "microsoft-" + guid,
+            "name": title,
+            "link": link
+        })
+
+    return incidents
 
 def main():
     data = get_json(STATUS_URL)
