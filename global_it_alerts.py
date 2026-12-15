@@ -78,6 +78,32 @@ def get_microsoft_incidents():
         })
 
     return incidents
+def check_microsoft_alerts():
+    incidents = get_microsoft_incidents()
+    print(f"Microsoft: {len(incidents)} duyuru kontrol ediliyor.")
+
+    state = load_state()
+
+    for incident in incidents:
+        incident_id = incident["id"]
+
+        if incident_id in state:
+            continue
+
+        name = incident["name"]
+        link = incident["link"]
+
+        message = (
+            "🚨 MICROSOFT AZURE DUYURUSU\n\n"
+            f"Olay: {name}\n\n"
+            f"Kaynak: {link}"
+        )
+
+        send_telegram(message)
+        state.add(incident_id)
+        save_state(state)
+
+        print(f"Microsoft bildirimi gonderildi: {name}")
 
 def main():
     data = get_json(STATUS_URL)
