@@ -241,6 +241,11 @@ def get_message_center():
             "link": link
         })
 
+    print("\nWINDOWS MESSAGE CENTER - SECILEN DUYURULAR:")
+
+    for issue in issues:
+        print(f"- {issue['title']}")
+
     return issues
 
 
