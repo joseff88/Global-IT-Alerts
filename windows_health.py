@@ -19,7 +19,6 @@ WINDOWS_SOURCES = {
     "Windows 11 24H2": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2",
     "Windows Server 2025": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2025",
     "Windows Server 2022": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2022",
-    "Windows Server 2019": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2019",
 }
 
 MESSAGE_CENTER = (
