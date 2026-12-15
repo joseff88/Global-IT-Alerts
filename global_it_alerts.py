@@ -1,5 +1,7 @@
 import os
 import json
+import re
+import hashlib
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -7,39 +9,74 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
+from html import unescape
+
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 STATE_FILE = Path("alert_state.json")
 
-CLOUDFLARE_URL = (
-    "https://www.cloudflarestatus.com/api/v2/incidents/unresolved.json"
-)
+SOURCES = {
+    "Cloudflare": (
+        "https://www.cloudflarestatus.com/api/v2/incidents/unresolved.json"
+    ),
+    "Microsoft Azure": (
+        "https://azurestatuscdn.azureedge.net/en-us/status/feed/"
+    ),
+    "Microsoft MSRC": (
+        "https://api.msrc.microsoft.com/update-guide/rss"
+    ),
+    "Fortinet PSIRT": (
+        "https://www.fortiguard.com/rss/ir.xml"
+    ),
+    "CISA KEV": (
+        "https://raw.githubusercontent.com/cisagov/kev-data/develop/"
+        "known_exploited_vulnerabilities.json"
+    )
+}
 
-MICROSOFT_URL = (
-    "https://azurestatuscdn.azureedge.net/en-us/status/feed/"
-)
+WINDOW_HOURS = 48
 
-CRITICAL_KEYWORDS = (
+CRITICAL_TERMS = (
+    "critical",
+    "zero-day",
+    "zero day",
+    "actively exploited",
+    "exploitation detected",
+    "remote code execution",
+    "ransomware",
+    "authentication bypass",
+    "unauthenticated",
     "outage",
     "service disruption",
-    "service degradation",
-    "major incident",
     "widespread",
-    "global",
-    "unavailable",
-    "connectivity issue",
-    "kesinti",
+    "global outage",
+    "emergency update",
+    "out-of-band",
+    "security vulnerability",
+    "privilege escalation",
+    "security advisory",
 )
 
-USER_AGENT = "Global-IT-Alerts/1.0"
+VENDORS = (
+    "microsoft",
+    "fortinet",
+    "vmware",
+    "broadcom",
+    "cisco",
+)
+
+MAX_ALERTS_PER_SOURCE = 5
 
 
-def get_response(url):
+def fetch(url):
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": USER_AGENT}
+        headers={
+            "User-Agent": "Global-IT-Alerts/2.0",
+            "Accept": "application/json, application/rss+xml, application/xml, */*"
+        }
     )
 
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -47,17 +84,17 @@ def get_response(url):
 
 
 def load_state():
-    if STATE_FILE.exists():
-        with STATE_FILE.open("r", encoding="utf-8") as file:
-            data = json.load(file)
+    if not STATE_FILE.exists():
+        return set()
 
-        return set(data)
-
-    return set()
+    with STATE_FILE.open("r", encoding="utf-8") as file:
+        return set(json.load(file))
 
 
 def save_state(state):
-    with STATE_FILE.open("w", encoding="utf-8") as file:
+    temporary = STATE_FILE.with_suffix(".tmp")
+
+    with temporary.open("w", encoding="utf-8") as file:
         json.dump(
             sorted(state),
             file,
@@ -65,13 +102,29 @@ def save_state(state):
             indent=2
         )
 
+    temporary.replace(STATE_FILE)
+
+
+def make_id(source, value):
+    raw = f"{source}:{value}"
+
+    return hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
+
+
+def clean_text(text):
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = unescape(text)
+    return " ".join(text.split())
+
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 
     payload = urllib.parse.urlencode({
         "chat_id": CHAT_ID,
-        "text": message,
+        "text": message[:4000],
         "disable_web_page_preview": "true"
     }).encode("utf-8")
 
@@ -85,29 +138,73 @@ def send_telegram(message):
         result = json.load(response)
 
     if not result.get("ok"):
-        raise RuntimeError("Telegram bildirimi başarısız.")
+        raise RuntimeError("Telegram mesajı gönderilemedi.")
 
-    return True
+
+def is_recent(date_text):
+    if not date_text:
+        return False
+
+    try:
+        published = parsedate_to_datetime(date_text)
+
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=timezone.utc)
+
+        published = published.astimezone(timezone.utc)
+
+        now = datetime.now(timezone.utc)
+
+        return (
+            now - timedelta(hours=WINDOW_HOURS)
+            <= published
+            <= now
+        )
+
+    except (ValueError, TypeError):
+        return False
 
 
 def is_critical(text):
     text = text.lower()
 
     return any(
-        keyword in text
-        for keyword in CRITICAL_KEYWORDS
+        term in text
+        for term in CRITICAL_TERMS
     )
 
 
-def check_cloudflare(state, first_run):
-    print("Cloudflare kontrol ediliyor.")
+def notify(source, alert_id, title, link, state):
+    if alert_id in state:
+        return False
 
-    raw = get_response(CLOUDFLARE_URL)
-    data = json.loads(raw)
+    message = (
+        f"🚨 KRİTİK BT UYARISI\n\n"
+        f"Kaynak: {source}\n\n"
+        f"Olay: {title}\n\n"
+        f"Resmî bağlantı:\n{link}"
+    )
+
+    send_telegram(message)
+
+    state.add(alert_id)
+    save_state(state)
+
+    print(f"[BILDIRIM] {source}: {title}")
+
+    return True
+
+
+def check_cloudflare(state):
+    print("Cloudflare kontrol ediliyor...")
+
+    data = json.loads(fetch(SOURCES["Cloudflare"]))
 
     incidents = data.get("incidents", [])
 
-    print(f"Cloudflare: {len(incidents)} aktif olay bulundu.")
+    print(f"Cloudflare: {len(incidents)} aktif olay.")
+
+    candidates = []
 
     for incident in incidents:
         impact = incident.get("impact", "").lower()
@@ -115,69 +212,40 @@ def check_cloudflare(state, first_run):
         if impact not in ("major", "critical"):
             continue
 
-        incident_id = incident.get("id")
+        incident_id = incident.get("id", "")
 
         if not incident_id:
             continue
 
-        alert_id = f"cloudflare-{incident_id}"
+        candidates.append({
+            "id": make_id("Cloudflare", incident_id),
+            "title": incident.get("name", "Bilinmeyen olay"),
+            "link": incident.get(
+                "shortlink"
+            ) or "https://www.cloudflarestatus.com"
+        })
 
-        if alert_id in state:
-            continue
-
-        name = incident.get("name", "Bilinmeyen olay")
-        status = incident.get("status", "unknown")
-
-        link = incident.get(
-            "shortlink",
-            "https://www.cloudflarestatus.com"
-        )
-
-        if first_run:
-            state.add(alert_id)
-            save_state(state)
-            continue
-
-        message = (
-            "🚨 KRİTİK CLOUDFLARE UYARISI\n\n"
-            f"Olay: {name}\n"
-            f"Önem: {impact.upper()}\n"
-            f"Durum: {status}\n\n"
-            f"Resmî kaynak:\n{link}"
-        )
-
-        send_telegram(message)
-
-        state.add(alert_id)
-        save_state(state)
-
-        print(f"Cloudflare bildirimi gönderildi: {name}")
+    return candidates
 
 
-def check_microsoft(state, first_run):
-    print("Microsoft Azure kontrol ediliyor.")
+def parse_rss(source):
+    print(f"{source} RSS kontrol ediliyor...")
 
-    raw = get_response(MICROSOFT_URL)
-
+    raw = fetch(SOURCES[source])
     root = ET.fromstring(raw)
 
-    channel_title = root.findtext(
-        "./channel/title",
-        "Bilinmeyen kanal"
-    )
+    items = root.findall(".//item")
 
-    print(f"Microsoft RSS kanalı: {channel_title}")
+    print(f"{source}: {len(items)} RSS kaydı.")
 
-    items = root.findall("./channel/item")
-
-    print(f"Microsoft: {len(items)} RSS duyurusu bulundu.")
-
-    now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=24)
+    candidates = []
 
     for item in items:
-        title = item.findtext("title", "").strip()
-        description = item.findtext("description", "").strip()
+        title = clean_text(item.findtext("title", ""))
+        description = clean_text(
+            item.findtext("description", "")
+        )
+
         link = item.findtext("link", "").strip()
         guid = item.findtext("guid", "").strip()
         pub_date = item.findtext("pubDate", "").strip()
@@ -185,89 +253,199 @@ def check_microsoft(state, first_run):
         if not title:
             continue
 
-        incident_id = guid or link or title
-        alert_id = f"microsoft-{incident_id}"
-
-        if alert_id in state:
+        if not is_recent(pub_date):
             continue
 
-        combined_text = f"{title} {description}"
+        combined = f"{title} {description}".lower()
 
-        if not is_critical(combined_text):
+        if source == "Microsoft Azure":
+            matched = is_critical(combined)
+
+        elif source == "Microsoft MSRC":
+            matched = (
+                is_critical(combined)
+                and (
+                    "cve-" in combined
+                    or "critical" in combined
+                    or "zero-day" in combined
+                    or "actively exploited" in combined
+                    or "out-of-band" in combined
+                )
+            )
+
+        elif source == "Fortinet PSIRT":
+            matched = (
+                "critical" in combined
+                or "actively exploited" in combined
+                or "zero-day" in combined
+                or "remote code execution" in combined
+                or "authentication bypass" in combined
+                or "unauthenticated" in combined
+            )
+
+        else:
+            matched = False
+
+        if not matched:
             continue
 
-        if not pub_date:
-            print(f"Tarih bulunamadı, atlandı: {title}")
+        candidates.append({
+            "id": make_id(
+                source,
+                guid or link or title
+            ),
+            "title": title,
+            "link": link or SOURCES[source]
+        })
+
+    return candidates
+
+
+def check_cisa(state):
+    print("CISA KEV kontrol ediliyor...")
+
+    data = json.loads(fetch(SOURCES["CISA KEV"]))
+
+    vulnerabilities = data.get("vulnerabilities", [])
+
+    print(
+        f"CISA KEV: {len(vulnerabilities)} kayıt kontrol ediliyor."
+    )
+
+    cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(hours=WINDOW_HOURS)
+    ).date()
+
+    candidates = []
+
+    for item in vulnerabilities:
+        vendor = item.get("vendorProject", "").lower()
+        product = item.get("product", "")
+        cve = item.get("cveID", "")
+        date_added = item.get("dateAdded", "")
+
+        if not any(name in vendor for name in VENDORS):
             continue
 
         try:
-            published = parsedate_to_datetime(pub_date)
+            added = datetime.strptime(
+                date_added,
+                "%Y-%m-%d"
+            ).date()
 
-            if published.tzinfo is None:
-                published = published.replace(
-                    tzinfo=timezone.utc
-                )
-
-            published = published.astimezone(timezone.utc)
-
-        except (TypeError, ValueError):
-            print(f"Tarih okunamadı, atlandı: {title}")
+        except ValueError:
             continue
 
-        if published < cutoff or published > now:
+        if added < cutoff:
             continue
 
-        if first_run:
-            state.add(alert_id)
-            save_state(state)
-            continue
+        alert_id = make_id("CISA", cve)
 
-        message = (
-            "🚨 KRİTİK MICROSOFT AZURE UYARISI\n\n"
-            f"Olay: {title}\n\n"
-            f"Yayın tarihi: {pub_date}\n\n"
-            f"Resmî kaynak:\n{link or MICROSOFT_URL}"
+        title = (
+            f"{cve} | "
+            f"{item.get('vendorProject', '')} "
+            f"{product}\n"
+            f"{item.get('vulnerabilityName', '')}"
         )
 
-        send_telegram(message)
+        link = (
+            "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+        )
 
-        state.add(alert_id)
+        candidates.append({
+            "id": alert_id,
+            "title": title,
+            "link": link
+        })
+
+    return candidates
+
+
+def process_source(source, function, state):
+    marker = f"initialized-v2:{source}"
+
+    first_run = marker not in state
+
+    candidates = function(state)
+
+    if first_run:
+        print(
+            f"{source}: İlk kontrol. "
+            "Mevcut kayıtlar bildirilmeyecek."
+        )
+
+        for candidate in candidates:
+            state.add(candidate["id"])
+
+        state.add(marker)
         save_state(state)
 
-        print(f"Microsoft bildirimi gönderildi: {title}")
+        print(f"{source}: Başlangıç kaydı oluşturuldu.")
+        return
+
+    sent = 0
+
+    for candidate in candidates:
+        if candidate["id"] in state:
+            continue
+
+        if sent >= MAX_ALERTS_PER_SOURCE:
+            print(
+                f"{source}: Bildirim sınırına ulaşıldı. "
+                "Kalan kayıtlar sonraki çalışmada değerlendirilecek."
+            )
+            break
+
+        if notify(
+            source,
+            candidate["id"],
+            candidate["title"],
+            candidate["link"],
+            state
+        ):
+            sent += 1
+
+    print(f"{source}: {sent} yeni bildirim gönderildi.")
 
 
 def main():
-    first_run = not STATE_FILE.exists()
-
     state = load_state()
-
-    if first_run:
-        print("İlk çalıştırma: Mevcut olaylar başlangıç kaydı olarak işaretlenecek.")
 
     errors = []
 
-    try:
-        check_cloudflare(state, first_run)
+    checks = [
+        ("Cloudflare", check_cloudflare),
+        (
+            "Microsoft Azure",
+            lambda s: parse_rss("Microsoft Azure")
+        ),
+        (
+            "Microsoft MSRC",
+            lambda s: parse_rss("Microsoft MSRC")
+        ),
+        (
+            "Fortinet PSIRT",
+            lambda s: parse_rss("Fortinet PSIRT")
+        ),
+        ("CISA KEV", check_cisa),
+    ]
 
-    except Exception as error:
-        print(f"Cloudflare hatası: {error}")
-        errors.append("Cloudflare")
+    for source, function in checks:
+        try:
+            process_source(source, function, state)
 
-    try:
-        check_microsoft(state, first_run)
-
-    except Exception as error:
-        print(f"Microsoft hatası: {error}")
-        errors.append("Microsoft")
+        except Exception as error:
+            print(f"[HATA] {source}: {error}")
+            errors.append(source)
 
     save_state(state)
 
-    print("Global IT kontrolü tamamlandı.")
+    print("\nGlobal IT kontrolü tamamlandı.")
 
     if errors:
         raise RuntimeError(
-            "Kontrol başarısız: " + ", ".join(errors)
+            "Başarısız kaynaklar: " + ", ".join(errors)
         )
 
 
