@@ -10,7 +10,7 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 from html import unescape
-
+from gmail_alerts import send_gmail
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -139,6 +139,16 @@ def send_telegram(message):
 
     if not result.get("ok"):
         raise RuntimeError("Telegram mesajı gönderilemedi.")
+
+    try:
+        send_gmail(
+            "Global IT Alerts - Kritik BT Uyarisi",
+            message
+        )
+        print("Gmail bildirimi gonderildi.")
+
+    except Exception as error:
+        print(f"[GMAIL HATASI] {error}")
 
 
 def is_recent(date_text):
