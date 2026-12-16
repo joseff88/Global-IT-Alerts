@@ -1,42 +1,23 @@
 import hashlib
-import re
 import urllib.request
-
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
-from global_it_alerts import (
-    load_state,
-    save_state,
-    send_telegram
-)
+from global_it_alerts import load_state, save_state, send_telegram
 
 
 WINDOWS_SOURCES = {
-    "Windows 11 26H2":
-        "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-26h2",
-
-    "Windows 11 25H2":
-        "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-25h2",
-
-    "Windows 11 24H2":
-        "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2",
-
-    "Windows Server 2025":
-        "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2025",
-
-    "Windows Server 2022":
-        "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2022",
+    "Windows 11 26H2": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-26h2",
+    "Windows 11 25H2": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-25h2",
+    "Windows 11 24H2": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-11-24h2",
+    "Windows Server 2025": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2025",
+    "Windows Server 2022": "https://learn.microsoft.com/en-us/windows/release-health/status-windows-server-2022",
 }
 
-MESSAGE_CENTER = (
-    "https://learn.microsoft.com/en-us/windows/"
-    "release-health/windows-message-center"
-)
+MESSAGE_CENTER = "https://learn.microsoft.com/en-us/windows/release-health/windows-message-center"
 
-STATE_VERSION = "windows-health-v2"
-
+STATE_VERSION = "windows-health-v4"
 MAX_ALERTS = 5
 
 ACTIVE_STATUSES = (
@@ -45,93 +26,75 @@ ACTIVE_STATUSES = (
     "mitigated",
 )
 
-CRITICAL_PHRASES = (
+EXCLUDE_TERMS = (
+    "reminder:",
+    "end of updates",
+    "end of support",
+    "new report",
+    "new feature",
+    "new capabilities",
+    "updated guidance",
+    "servicing explained",
+    "public preview",
+    "general availability",
+    "security update is now available",
+    "windows news you can use",
+    "risk-based patching",
+    "rollout begins",
+    "recap",
+)
+
+CRITICAL_TERMS = (
     "blue screen",
     "bsod",
     "stop error",
     "boot failure",
     "fails to boot",
     "failed to start",
-    "unable to start",
     "unable to boot",
-    "boot loop",
-    "system crash",
-    "application crash",
-    "applications fail",
     "authentication failure",
-    "authentication failures",
-    "sign-in failure",
-    "login failure",
     "remote desktop services",
-    "remote desktop connection",
-    "domain controller",
-    "active directory",
-    "kerberos",
-    "dns resolution",
-    "network connectivity",
-    "internet connectivity",
-    "vpn connection",
-    "exchange server",
-    "hyper-v",
     "security vulnerability",
-    "unauthenticated attacker",
     "remote code execution",
-    "privilege escalation",
-    "out-of-band",
-    "emergency update",
+    "unauthenticated attacker",
+    "actively exploited",
     "known issue rollback",
+    "emergency update",
 )
 
-TECHNICAL_TERMS = (
+PRODUCT_TERMS = (
     ".net framework",
     ".net runtime",
-    "iis",
-    "internet information services",
     "windows server",
     "windows update",
     "windows security update",
     "hotpatch",
+    "iis",
+    "internet information services",
+    "active directory",
+    "domain controller",
+    "kerberos",
+    "hyper-v",
     "rdp",
     "rds",
+    "vpn",
+    "dns",
     "kms",
-    "slmgr",
-    "activation",
-    "certificate",
     "driver",
-    "bluetooth",
 )
 
-PROBLEM_TERMS = (
+ERROR_TERMS = (
     "fail",
     "failure",
     "error",
     "crash",
     "unable",
     "cannot",
-    "not working",
     "not responding",
-    "stops responding",
-    "prevent",
     "issue affecting",
     "vulnerability",
-    "security flaw",
     "bypass",
     "disruption",
-    "broken",
-)
-
-INFORMATIONAL_TERMS = (
-    "new report",
-    "new feature",
-    "new capabilities",
-    "more control for",
-    "updated guidance",
-    "servicing explained",
-    "learn more about",
-    "report is now available",
-    "rollout begins",
-    "public preview",
-    "general availability",
 )
 
 
@@ -141,29 +104,17 @@ def normalize(text):
 
 def make_id(source, title):
     value = f"windows:{source}:{title}"
-
-    return hashlib.sha256(
-        value.encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def download_page(url):
     request = urllib.request.Request(
         url,
-        headers={
-            "User-Agent": "Mozilla/5.0 GlobalITAlerts/2.0"
-        }
+        headers={"User-Agent": "Mozilla/5.0 GlobalITAlerts/4.0"}
     )
 
-    with urllib.request.urlopen(
-        request,
-        timeout=30
-    ) as response:
-
-        return response.read().decode(
-            "utf-8",
-            errors="replace"
-        )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode("utf-8", errors="replace")
 
 
 class TableParser(HTMLParser):
@@ -227,7 +178,6 @@ class TableParser(HTMLParser):
 
         elif tag in ("td", "th") and self.in_cell:
             text = normalize(" ".join(self.cell_text))
-
             self.cells.append(text)
             self.in_cell = False
 
@@ -246,29 +196,37 @@ def is_critical(title, description=""):
     title_lower = title.lower()
     combined = f"{title} {description}".lower()
 
-    if any(
-        phrase in title_lower
-        for phrase in INFORMATIONAL_TERMS
-    ):
+    if any(term in title_lower for term in EXCLUDE_TERMS):
         return False
 
-    if any(
-        phrase in title_lower
-        for phrase in CRITICAL_PHRASES
-    ):
+    if any(term in title_lower for term in CRITICAL_TERMS):
         return True
 
     technical = any(
-        term in combined
-        for term in TECHNICAL_TERMS
+        term in combined for term in PRODUCT_TERMS
     )
 
     problem = any(
-        term in combined
-        for term in PROBLEM_TERMS
+        term in combined for term in ERROR_TERMS
     )
 
-    return technical and problem
+    title_problem = any(
+        term in title_lower
+        for term in (
+            "issue",
+            "fail",
+            "error",
+            "crash",
+            "vulnerab",
+            "affect",
+            "prevent",
+        )
+    )
+
+    if "out-of-band" in title_lower or "oob" in title_lower:
+        return technical and problem
+
+    return technical and problem and title_problem
 
 
 def get_windows_issues(source, url):
@@ -292,8 +250,7 @@ def get_windows_issues(source, url):
             continue
 
         if not any(
-            word in status.lower()
-            for word in ACTIVE_STATUSES
+            word in status.lower() for word in ACTIVE_STATUSES
         ):
             continue
 
@@ -339,39 +296,26 @@ def get_message_center():
         link = MESSAGE_CENTER
 
         if row["anchors"]:
-            first_anchor = row["anchors"][0]
+            anchor = row["anchors"][0]
 
-            if first_anchor["text"]:
-                title = first_anchor["text"]
+            if anchor["text"]:
+                title = anchor["text"]
 
-            if first_anchor["href"]:
+            if anchor["href"]:
                 link = urljoin(
                     MESSAGE_CENTER,
-                    first_anchor["href"]
+                    anchor["href"]
                 )
 
-        # Bazı Microsoft tablolarında başlık ve
-        # açıklama aynı hücrede bulunabilir.
-        description = full_text
-
-        if not is_critical(title, description):
+        if not is_critical(title, full_text):
             continue
 
-        # Önceki sürümün kayıt kimliğini de koru.
-        # Böylece eski olaylar yeniden bildirilmez.
-        old_id = make_id(
-            "Windows Message Center",
-            full_text
-        )
-
-        new_id = make_id(
-            "Windows Message Center",
-            title
-        )
-
         issues.append({
-            "id": new_id,
-            "legacy_id": old_id,
+            "id": make_id("Windows Message Center", title),
+            "legacy_id": make_id(
+                "Windows Message Center",
+                full_text
+            ),
             "title": title[:300],
             "source": "Windows Message Center",
             "status": "Microsoft duyurusu",
@@ -385,7 +329,6 @@ def main():
     state = load_state()
 
     marker = f"{STATE_VERSION}:initialized"
-
     first_run = marker not in state
 
     all_issues = []
@@ -393,14 +336,10 @@ def main():
 
     for source, url in WINDOWS_SOURCES.items():
         try:
-            issues = get_windows_issues(
-                source,
-                url
-            )
+            issues = get_windows_issues(source, url)
 
             print(
-                f"{source}: "
-                f"{len(issues)} uygun aktif sorun."
+                f"{source}: {len(issues)} uygun aktif sorun."
             )
 
             all_issues.extend(issues)
@@ -409,114 +348,95 @@ def main():
             print(f"[HATA] {source}: {error}")
             errors.append(source)
 
-    message_center_ok = False
-
     try:
         announcements = get_message_center()
 
-        message_center_ok = True
-
         print(
-            "Windows Message Center: "
+            f"Windows Message Center: "
             f"{len(announcements)} uygun duyuru."
         )
 
-        for item in announcements:
-            print(
-                f"[DUYURU] {item['title'][:150]}"
-            )
+        for issue in announcements:
+            print(f"[DUYURU] {issue['title'][:150]}")
 
         all_issues.extend(announcements)
 
     except Exception as error:
-        print(
-            f"[HATA] Windows Message Center: {error}"
-        )
+        print(f"[HATA] Windows Message Center: {error}")
         errors.append("Windows Message Center")
 
     if first_run:
         print(
-            "Windows v2 ilk kontrol: "
-            "Mevcut olaylar başlangıç kaydına alınıyor."
+            "Windows v4 ilk kontrol: "
+            "Mevcut olaylar kaydediliyor."
         )
+
+        if not errors:
+            for issue in all_issues:
+                state.add(issue["id"])
+
+                if issue.get("legacy_id"):
+                    state.add(issue["legacy_id"])
+
+            state.add(marker)
+            save_state(state)
+
+            print("Windows v4 baslangic kaydi tamamlandi.")
+
+        else:
+            print(
+                "Windows v4 baslangic kaydi "
+                "kaynak hatasi nedeniyle ertelendi."
+            )
+
+    else:
+        sent = 0
 
         for issue in all_issues:
-            state.add(issue["id"])
+            alert_id = issue["id"]
+            legacy_id = issue.get("legacy_id")
 
-            if issue.get("legacy_id"):
-                state.add(issue["legacy_id"])
+            if alert_id in state:
+                continue
 
-        # Başlangıç kaydı ancak bütün kaynaklar
-        # başarılı okunursa tamamlanır.
-        if not errors and message_center_ok:
-            state.add(marker)
+            if legacy_id and legacy_id in state:
+                state.add(alert_id)
+                continue
 
-        save_state(state)
+            if sent >= MAX_ALERTS:
+                print("Bildirim sinirina ulasildi.")
+                break
 
-        print("Windows v2 başlangıç kontrolü tamamlandı.")
-
-        if errors:
-            raise RuntimeError(
-                "Okunamayan kaynaklar: "
-                + ", ".join(errors)
+            message = (
+                "KRITIK WINDOWS UYARISI\n\n"
+                f"Sistem: {issue['source']}\n"
+                f"Sorun: {issue['title']}\n"
+                f"Durum: {issue['status']}\n\n"
+                f"Microsoft kaynagi: {issue['link']}"
             )
 
-        return
+            send_telegram(message)
 
-    sent = 0
-
-    for issue in all_issues:
-        alert_id = issue["id"]
-        legacy_id = issue.get("legacy_id")
-
-        if alert_id in state:
-            continue
-
-        if legacy_id and legacy_id in state:
             state.add(alert_id)
-            continue
 
-        if sent >= MAX_ALERTS:
-            print(
-                "Bildirim sınırına ulaşıldı. "
-                "Kalan olaylar sonraki kontrolde değerlendirilecek."
-            )
-            break
+            if legacy_id:
+                state.add(legacy_id)
 
-        message = (
-            "🚨 KRİTİK WINDOWS UYARISI\n\n"
-            f"Sistem: {issue['source']}\n\n"
-            f"Sorun: {issue['title']}\n\n"
-            f"Durum: {issue['status']}\n\n"
-            f"Microsoft kaynağı:\n{issue['link']}"
-        )
+            save_state(state)
+            sent += 1
 
-        send_telegram(message)
-
-        state.add(alert_id)
-
-        if legacy_id:
-            state.add(legacy_id)
+            print(f"[BILDIRIM] {issue['title'][:150]}")
 
         save_state(state)
-
-        sent += 1
 
         print(
-            f"[BILDIRIM] {issue['title'][:150]}"
+            f"Windows kontrolu tamamlandi. "
+            f"{sent} bildirim gonderildi."
         )
-
-    save_state(state)
-
-    print(
-        "Windows kontrolü tamamlandı. "
-        f"{sent} bildirim gönderildi."
-    )
 
     if errors:
         raise RuntimeError(
-            "Okunamayan kaynaklar: "
-            + ", ".join(errors)
+            "Okunamayan kaynaklar: " + ", ".join(errors)
         )
 
 
